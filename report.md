@@ -97,67 +97,39 @@ Ordering diasumsikan _causal_ berdasarkan waktu diproses pada worker. Sistem men
 
 ---
 
-## 3. Keterkaitan dengan Teori Sistem Terdistribusi (Bab 1–7)
+## 3. Keterkaitan dengan Buku Utama (Bab 1–7)
 
-### T1 — Karakteristik Sistem Terdistribusi dan Trade-off Desain
+### Bab 1: Pendahuluan (Karakteristik & Transparansi)
+Bab 1 membahas karakteristik sistem terdistribusi, di mana tujuan utamanya adalah mencapai **transparansi distribusi** dan skalabilitas tingkat tinggi (Tanenbaum & van Steen, 2007). Coulouris et al. (2012) menekankan bahwa sistem harus mampu menoleransi kegagalan parsial (*partial failures*) tanpa menghentikan seluruh layanan. Namun, terdapat *trade-off*: mencapai transparansi kegagalan (*failure transparency*) yang sempurna sangatlah mahal dan sering kali mustahil (van Steen & Tanenbaum, 2023).
+**Relevansi pada proyek:** Aggregator ini didesain dengan toleransi kegagalan parsial. Sistem memisahkan *layer API* dan *Worker* untuk menyeimbangkan performa dan transparansi. Klien (publisher) menikmati transparansi akses, mengirim log seolah-olah server langsung menyimpannya. Sistem mengorbankan sebagian kecil transparansi kegagalan demi skalabilitas ekstrem: HTTP merespons cepat tanpa menunggu operasi *disk* SQLite tuntas.
 
-Sistem terdistribusi modern dipahami melalui "pandangan ekspansif" (expansive view), di mana penambahan sumber daya dilakukan untuk meningkatkan skalabilitas dan dependabilitas. Dalam arsitektur _log aggregator_ berbasis Pub-Sub, _resource sharing_ menjadi fundamental. _Distribution transparency_ memainkan peran krusial: _relocation transparency_ memungkinkan node penyimpan log dipindahkan tanpa memutus fungsionalitas, dan _access transparency_ menyembunyikan representasi data antar-OS. Namun, arsitek menghadapi trade-off; _loose coupling_ di Pub-Sub meningkatkan skalabilitas namun mempersulit transparansi kegagalan (_failure transparency_) akibat tidak adanya jam global (van Steen & Tanenbaum, 2023).
+### Bab 2: Arsitektur (Client-Server vs. Publish-Subscribe)
+Model arsitektur tradisional *Client-Server* memiliki ikatan waktu dan ruang (*coupling*) yang kuat, yang rentan menjadi *bottleneck* (Tanenbaum & van Steen, 2007). Oleh karena itu, bergeser menuju *Publish-Subscribe* memberikan keuntungan *space and time uncoupling*, di mana pengirim dan penerima berinteraksi secara asinkron (Coulouris et al., 2012).
+**Relevansi pada proyek:** Proyek ini mengimplementasikan semantik Pub-Sub murni. FastAPI beroperasi sebagai titik ingress (*broker*), memutus *strong coupling* antara skrip *publisher* dan fungsi *worker* SQLite. *Publisher* dapat memborbardir sistem dengan ribuan *event* tanpa menunggu operasi basis data, menjaga performa *throughput* tetap maksimal.
 
-**Relevansi pada proyek ini:**
-Sistem aggregator ini memisahkan API dan Worker, sebuah upaya menyeimbangkan kebutuhan skalabilitas (_loose coupling_) dengan manajemen sinkronisasi. Klien (publisher) menikmati transparansi akses tanpa perlu peduli backend apa yang berjalan. Namun sebagai kompromi (trade-off) atas performa tinggi, sistem mengorbankan sebagian transparansi kegagalan—jika _worker_ terlambat memproses antrean, API tetap mengembalikan respons sukses meskipun log sebenarnya belum tersimpan di SQLite.
+### Bab 3: Proses (Asinkronisasi dan Worker)
+Dalam Bab 3, diulas mengenai cara server menangani banyak koneksi bersamaan. Daripada menggunakan model *multithreading* tradisional yang berat pada *context switching* (Tanenbaum & van Steen, 2007), pendekatan *event-driven* asinkron modern jauh lebih efisien untuk menangani beban konkurensi masif (van Steen & Tanenbaum, 2023).
+**Relevansi pada proyek:** Aplikasi ini menghindari *overhead thread* dengan memanfaatkan `asyncio.Queue` dan *coroutine* Python (*background tasks*). Satu *event loop* mampu menyerap 5.000+ beban antrean HTTP dengan instan ($O(1)$), sementara *background worker* mengurus eksekusi basis data di balik layar tanpa memblokir aplikasi.
 
-### T2 — Perbandingan Arsitektur Client-Server vs. Publish-Subscribe
+### Bab 4: Komunikasi (Message-Oriented & Idempotency)
+Komunikasi berorientasi pesan (*Message-Oriented Communication*) sering kali gagal menjamin pengiriman tepat satu kali (*exactly-once delivery*) akibat fluktuasi jaringan. Sistem umumnya hanya sanggup menjamin *at-least-once delivery* (Coulouris et al., 2012). Untuk menghindari efek buruk pengiriman ulang, *consumer* diwajibkan dirancang secara **idempotens**, di mana operasi berulang memberikan hasil keadaan akhir yang persis sama (van Steen & Tanenbaum, 2023).
+**Relevansi pada proyek:** Aggregator bertindak mutlak sebagai *idempotent consumer*. Jika *publisher* mengalami *timeout* fiktif dan mengirim event yang sama dua kali, arsitektur *database* SQLite akan membuangnya berkat kombinasi kunci unik, menjaga hitungan agregasi tetap valid.
 
-Arsitektur _Client-Server_ (layered) memiliki keterhubungan (coupling) ruang dan waktu yang kuat; klien harus mengetahui alamat server secara eksplisit dan berjalan sinkron (_blocking_). Sebaliknya, model _Publish-Subscribe_ (event-based) menggunakan pendekatan integratif melalui perantara (_broker_). Publisher dan subscriber bersifat anonim (keterhubungan lemah/loose coupling) dan berinteraksi secara asinkron (_non-blocking_). Pemisahan aliran data ini menghindari bottleneck I/O pada satu server tunggal dan mendukung _size scalability_ yang jauh lebih baik untuk distribusi data masif (Coulouris et al., 2012; van Steen & Tanenbaum, 2023).
+### Bab 5: Penamaan (Flat Naming untuk Resolusi Identitas)
+*Flat Naming* merujuk pada pengenal unik independen yang tidak memuat informasi struktur lokasi, seperti UUID (Tanenbaum & van Steen, 2007). Identifier ini mutlak diperlukan untuk melacak entitas secara konsisten ketika pesan tersebut berpindah atau ditransmisikan ulang di dalam jaringan log (Coulouris et al., 2012).
+**Relevansi pada proyek:** Sistem deduplikasi log sangat bergantung pada kolom `event_id` yang merepresentasikan *flat naming*. Indeks `UNIQUE` SQLite pada pasangan `(topic, event_id)` berfungsi sebagai mekanisme *lookup* secepat kilat untuk mendeteksi apakah identitas pesan (*flat name*) yang masuk sudah pernah diproses.
 
-**Relevansi pada proyek ini:**
-Proyek ini mengimplementasikan semantik Pub-Sub. FastAPI bertindak sebagai layer _broker_ (ingress), memutus _strong coupling_ antara penghasil log (skrip publisher) dan pemroses akhir (Worker + SQLite). Publisher mengirim event via HTTP tanpa peduli seberapa cepat Worker bisa menulis ke disk (asinkron). Distribusi beban pemrosesan ini menjaga _throughput_ sistem tetap tinggi tanpa mengalami blokir saat traffic memuncak.
+### Bab 6: Koordinasi (Total Ordering vs. Kebutuhan Praktis)
+Koordinasi sistem terdistribusi erat kaitannya dengan pengurutan kejadian (*ordering*). Mencapai *Total Ordering* di mana semua *node* memproses *event* dengan urutan identik membutuhkan biaya konsensus global (*logical clocks*) yang masif (Tanenbaum & van Steen, 2007). Namun, jika pesan-pesan tidak berelasi secara kausal, pengurutan ketat dapat diabaikan untuk memaksimalkan performa (Coulouris et al., 2012).
+**Relevansi pada proyek:** Agregator statistik ini melakukan tugas komutatif seperti mencacah jumlah log (A+B = B+A). Karenanya, penerapan *total ordering* ditiadakan. Pesan yang masuk ditarik dari antrean dan langsung diproses secara arbitrer, membebaskan sistem dari overhead protokol koordinasi waktu.
 
-### T3 — Semantik Pengiriman (At-Least-Once vs. Exactly-Once) dan Idempotensi
-
-Semantik _at-least-once_ menjamin pesan sampai minimal satu kali, namun berisiko duplikasi. Di sisi lain, semantik _exactly-once_ sangat mahal dan sering mustahil diwujudkan tanpa koordinasi berat (seperti 2PC). Sebagai mitigasi arsitektural terhadap keterbatasan komunikasi, mekanisme _idempotent consumer_ menjadi esensial. Operasi disebut idempotens jika eksekusi berulang dengan input yang sama menghasilkan status sistem akhir yang identik. Ini secara efektif melakukan _masking_ terhadap kegagalan pengiriman ulang tanpa koordinasi global (van Steen & Tanenbaum, 2007).
-
-**Relevansi pada proyek ini:**
-Aggregator dirancang secara eksplisit sebagai _idempotent consumer_. Jika publisher mengirim ulang event yang sama (retransmisi), _background worker_ tidak akan menghasilkan data analitik ganda di SQLite. Sistem menolak duplikasi secara logis, memungkinkan agregator menolerir garansi _at-least-once_ dari jaringan yang buruk secara aman, tanpa biaya komputasi semantik _exactly-once_ yang mahal.
-
-### T4 — Skema Penamaan (Topic & Event_ID) dan Dampaknya Terhadap Deduplikasi
-
-Sistem terdistribusi menggunakan _Structured Naming_ hierarkis untuk topik (memudahkan resolusi nama) dan _Flat Naming_ (seperti UUID) untuk identitas pesan. Sifat utama _flat names_ adalah _location-independent_—identitas konstan tidak peduli di mana data disimpan. Sifat ini secara langsung menentukan keefektifan mekanisme deduplikasi di sisi _consumer_. Dengan ID yang tetap sama walau dikirim melalui rute berbeda, _consumer_ cukup menggunakan _lookup table_ sederhana untuk membuang pesan yang pernah diproses (Coulouris et al., 2012).
-
-**Relevansi pada proyek ini:**
-Sistem ini memisahkan organisasi dengan _structured naming_ (kolom `topic`) dan identitas dengan _flat naming_ (kolom `event_id`). Deduplikasi diimplementasikan melalui _lookup_ indeks atomik (`UNIQUE` constraint) di SQLite pada kombinasi `(topic, event_id)`. Tanpa ID pesan yang _location-independent_, deduplikasi data log tidak akan pernah tercapai karena sistem tak bisa membedakan pesan kembar dari transmisi ganda.
-
-### T5 — Urutan Total (Total Ordering) dan Pendekatan Praktis
-
-Memaksakan _total ordering_ (semua pesan diterima dalam urutan persis sama) membebani performa karena butuh konsensus global. Pendekatan praktis untuk log independen lebih menitikberatkan pada _causal ordering_ berdasar relasi _happened-before_ melalui jam logis (Lamport Clocks). Untuk kejadian yang konkuren, urutan pengiriman dibiarkan arbitrer, memungkinkan pemrosesan paralel dan mengurangi latensi sistem secara signifikan dibandingkan penggunaan _sequencer_ terpusat (van Steen & Tanenbaum, 2023).
-
-**Relevansi pada proyek ini:**
-Karena tujuan utamanya adalah metrik statistik (seperti menghitung volume per topik), agregator ini membiarkan urutan eksekusi pesan dari antrean terjadi secara arbitrer tanpa memaksakan _total ordering_ yang mahal. Data analitik bersifat komutatif (A+B = B+A). Untuk urutan kronologis historis, klien dapat membaca atribut `timestamp` orisinal di dalam JSON _payload_, membebaskan aggregator dari sinkronisasi _clock_ global.
-
-### T6 — Mode Kegagalan (Failure Modes) dan Strategi Mitigasi
-
-Gangguan sistem mencakup _node crash_, pesan ganda, dan kedatangan asinkron. Mitigasi dibedakan menjadi _masking_ (menyembunyikan kegagalan via redundansi/replikasi) dan _recovery_ (pemulihan via _checkpointing_ dan penyimpanan persisten). Transparansi kegagalan penuh mustahil di lingkungan tak andal, sehingga penggunaan antrean pesan persisten dan penyimpanan konsisten berkala (_checkpointing_) adalah kunci agar pesan yang belum diproses tidak hilang saat _broker_ gagal (van Steen & Tanenbaum, 2007).
-
-**Relevansi pada proyek ini:**
-Mitigasi utama di proyek ini berbasis _recovery_ untuk _crash failures_ dan _masking_ untuk komunikasi. _Dedup store_ di dalam SQLite berfungsi ganda sebagai penyimpan data analitik sekaligus "checkpointing state" persisten melalui Docker volume. Ketika container _crash_, status terakhir tidak hilang. Sementara itu, duplikasi transmisi (omission) disembunyikan (_masking_) secara otomatis oleh sistem deduplikasi, seolah-olah pengiriman berjalan sempurna.
-
-### T7 — Eventual Consistency, Idempotensi, dan Deduplikasi
-
-_Eventual consistency_ adalah kompromi ketika ketersediaan (availability) lebih diprioritaskan ketimbang konsistensi ketat (Coulouris et al., 2012). Konsekuensinya adalah "ketidakkonsistenan sementara" (temporary inconsistency) di mana sinkronisasi terjadi asinkron di belakang layar. Di tengah masa konvergensi ini, mekanisme idempotensi di sisi aplikasi dan deduplikasi di sisi middleware harus bekerja sinergis membuang pesan duplikat agar status akhir basis data tetap akurat (van Steen & Tanenbaum, 2023).
-
-**Relevansi pada proyek ini:**
-Arsitektur antrean internal `asyncio.Queue` secara langsung mendemonstrasikan fenomena _temporary inconsistency_ dari model _eventual consistency_. Jika klien memanggil GET `/stats` bersamaan dengan masuknya lonjakan log (burst), angka yang tampil belum mencerminkan _state_ sesungguhnya. Namun, asalkan suplai event selesai di- _dequeue_ (konvergen), jaminan idempotensi di sisi Worker memastikan hasil akhirnya 100% konsisten, akurat, dan bersih dari redudansi.
-
-### T8 — Metrik Evaluasi Sistem dan Implikasi Keputusan Desain
-
-Evaluasi kinerja didasarkan pada metrik _throughput_ (X) dan latensi (R). Secara matematis melalui teori antrean, waktu respons dihitung sebagai R = S / (1 - U) di mana S = waktu servis aktual dan U = utilitas (beban). Ketika U mendekati 1, antrean bertambah dan latensi R meningkat secara eksponensial. Implikasinya krusial: jika R melonjak tajam saat S stabil, berarti masalah di antrean (_scaling out_ dibutuhkan); jika S tinggi, diperlukan _scaling up_ pada CPU (van Steen & Tanenbaum, 2007).
-
-**Relevansi pada proyek ini:**
-Desain _background worker_ mengoptimalkan S (Service Time) menggunakan fungsi SQLite lokal dan memutus utilitas masuk (U) dengan buffer di `asyncio.Queue`. Hasil uji stres 5.000+ event menunjukkan bahwa R (HTTP Response Time) tetap stabil dan tidak mengalami lonjakan eksponensial, karena desain asynchronous menahan beban masuk U dari antrean basis data. Hal ini memvalidasi kompromi teknis yang diambil.
+### Bab 7: Konsistensi dan Replikasi (Eventual Consistency)
+Mencapai konsistensi ketat (*strong consistency*) sering kali bertentangan dengan ketersediaan sistem (*high availability*). Sebagai jalan tengah, model *eventual consistency* digunakan. Dalam periode konvergensi, klien mungkin saja melihat status data yang belum selesai disinkronkan, namun hasil akhirnya dijamin benar (Coulouris et al., 2012; van Steen & Tanenbaum, 2023).
+**Relevansi pada proyek:** Penggunaan `asyncio.Queue` adalah contoh empiris dari *eventual consistency*. Sesaat setelah *burst traffic*, API `GET /stats` mungkin menampilkan selisih antara "received" dan "unique_processed" karena *queue* masih berisi *backlog*. Setelah beberapa milidetik, ketika *worker* selesai, sistem kembali terkonvergensi dan menjadi konsisten sempurna.
 
 ---
 
-## 4. Analisis Performa dan Metrik
+## 4. Evaluasi Sistem dan Metrik
 
 ### 4.1 Endpoint Monitoring
 
@@ -166,16 +138,11 @@ Metrik sistem dipublikasikan melalui API `GET /stats` yang menampilkan:
 - `received`: total event yang diterima (termasuk duplikat).
 - `unique_processed`: event unik yang berhasil disimpan.
 - `duplicate_dropped`: event duplikat yang ditolak.
-- `topics`: daftar topic unik yang ada di sistem.
-- `uptime`: waktu aktif server dalam detik.
+- `topics`: daftar *topic* yang ada di database.
+- `uptime`: waktu operasi sistem sejak *start*.
 
-### 4.2 Arsitektur Performa
-
-Dengan memisahkan ingestion (HTTP layer) dari processing (worker), beban API `POST /publish` tidak terikat oleh I/O latency SQLite. Alur:
-
-1. **Ingress**: Pydantic validation + enqueue → **~microsecond** per event.
-2. **Processing**: Dequeue + SQLite INSERT → **~1–5ms** per event (termasuk disk sync).
-3. **Net effect**: API tetap responsif meskipun worker sedang memproses backlog.
+### 4.2 Teori Antrean (R = S / (1 - U))
+Sesuai teori antrean dari buku referensi, latensi respons (R) sangat bergantung pada utilitas/beban (U). Sistem mencegah utilitas menyentuh angka 1 pada *ingress* HTTP dengan memisahkan *Service Time* (S) ke pemrosesan *background*. Oleh karena itu, endpoint `/publish` tidak pernah melambat secara eksponensial (van Steen & Tanenbaum, 2023).
 
 ### 4.3 Skala Uji
 
@@ -185,12 +152,11 @@ Sistem diuji dengan skenario:
 - Publisher di Docker Compose mensimulasikan pengiriman **5.000 event** dengan ~25% duplicate rate ke 4 topic berbeda (`sensors`, `logs`, `alerts`, `metrics`).
 - 8 unit test mencakup: dedup, persistensi, validasi skema, stats, batch publish, dan stress test.
 
-Waktu startup aplikasi (cold start) dalam Docker: **~0.3–0.5 detik**.
+## 5. Daftar Pustaka
 
----
+Coulouris, G., Dollimore, J., Kindberg, T., & Blair, G. (2012). *Distributed systems: Concepts and design* (5th ed.). Pearson.
 
-## 5. Referensi
+Tanenbaum, A. S., & van Steen, M. (2007). *Distributed systems: Principles and paradigms* (2nd ed.). Pearson Prentice Hall.
 
-Tanenbaum, A. S., & Van Steen, M. (2007). _Distributed Systems: Principles and Paradigms_ (2nd ed.). Pearson Prentice Hall.
+van Steen, M., & Tanenbaum, A. S. (2023). *Distributed systems* (4th ed.). distributed-systems.net.
 
-Coulouris, G., Dollimore, J., Kindberg, T., & Blair, G. (2012). _Distributed Systems: Concepts and Design_ (5th ed.). Pearson.
