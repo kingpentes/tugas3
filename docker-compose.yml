@@ -1,0 +1,79 @@
+version: '3.8'
+
+services:
+  aggregator:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - aggregator_data:/app/data
+    networks:
+      - internal_network
+
+  publisher:
+    image: python:3.11-slim
+    depends_on:
+      - aggregator
+    networks:
+      - internal_network
+    command: |
+      bash -c "pip install httpx && python -c \"
+      import httpx
+      import time
+      import random
+      import datetime
+      import json
+
+      time.sleep(5)  # Wait for aggregator to start
+
+      url = 'http://aggregator:8080/publish'
+      TOTAL_UNIQUE = 5000
+      BATCH_SIZE = 250
+      batch = []
+      sent = 0
+      duplicates = 0
+
+      print(f'Starting publisher: {TOTAL_UNIQUE} unique events, ~25% duplicates...')
+      start = time.time()
+
+      for i in range(TOTAL_UNIQUE):
+          event = {
+              'topic': random.choice(['sensors', 'logs', 'alerts', 'metrics']),
+              'event_id': f'event-{i}',
+              'timestamp': datetime.datetime.utcnow().isoformat() + 'Z',
+              'source': 'dummy-publisher',
+              'payload': {'temp': random.randint(20, 40), 'seq': i}
+          }
+          batch.append(event)
+
+          # ~25% duplicate rate
+          if i % 4 == 0:
+              batch.append(event)
+              duplicates += 1
+
+          # Send in batches
+          if len(batch) >= BATCH_SIZE:
+              httpx.post(url, json=batch, timeout=30)
+              sent += len(batch)
+              batch = []
+
+      # Send remaining
+      if batch:
+          httpx.post(url, json=batch, timeout=30)
+          sent += len(batch)
+
+      elapsed = time.time() - start
+      print(f'Publisher finished: {sent} events sent ({duplicates} duplicates) in {elapsed:.1f}s')
+      time.sleep(3)
+
+      # Verify stats
+      stats = httpx.get('http://aggregator:8080/stats').json()
+      print(f'Stats: {json.dumps(stats, indent=2)}')
+      \""
+
+volumes:
+  aggregator_data:
+
+networks:
+  internal_network:
+    driver: bridge
